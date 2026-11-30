@@ -24,8 +24,8 @@ One-tap Android root for Samsung Galaxy devices, built around the
 | su authorization | KernelSU-Next manager (`com.rifsxd.ksunext`), domain `u:r:ksu:s0` |
 | Root lifetime | Per-boot (ephemeral — cleared on reboot) |
 
-Tested on **SM-S921N** (e1s, Exynos 2400), kernel
-`6.1.162-android14-11`, OneUI 9.
+Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
+`6.1.162-android14-11`, OneUI 8.5.
 
 ## Features
 
