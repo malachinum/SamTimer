@@ -1287,7 +1287,7 @@ static void write_ksu_script(void)
         "fi\n"
         /* If the C-side bind mount worked, /system/bin/logcat IS ksud
          * (KDP-safe path).  Real logcat never prints ksud/KernelSU.
-         * No --ephemeral: the e1s pair's ksud does not have that option
+         * No --ephemeral: the bundled ksud does not have that option
          * (verified: late-load --help lists only magica/allow-shell/
          * post-magica/kmi/package-name); plain late-load performs the
          * full install, which is the device-tested flow for these pairs. */
@@ -2066,6 +2066,10 @@ static void run_plant(unsigned long long target, int tag, int mode,
             return;
         }
         g_base = base;
+        /* PAGE_OFFSET is constant (CONFIG_RANDOMIZE_MEMORY is off); the
+         * calibrated base is PAGE_OFFSET - memstart_addr, so recover the
+         * physical DRAM base instead of relying on a hard-coded value. */
+        g_memstart = PAGE_OFFSET - g_base;
         /*
          * The linear map is [base, 0xffffffc000000000) on this VA layout;
          * physical RAM is sparse and extends well past 16 GiB, so do not
@@ -3217,9 +3221,10 @@ static int umhpipe_main(unsigned char *raw)
     memset(&r, 0, sizeof(r));
 
     /*
-     * e1s runs with panic_on_warn=1; the self-parent (RB_EMPTY_NODE)
-     * plants take timerqueue_del()'s WARN_ON_ONCE, so the warning must be
-     * defused before the first plant.  The stage script restores it.
+     * Samsung builds run with panic_on_warn=1; the self-parent
+     * (RB_EMPTY_NODE) plants take timerqueue_del()'s WARN_ON_ONCE, so the
+     * warning must be defused before the first plant.  The stage script
+     * restores it.
      */
     if (stage_write(0, 0, "panic_on_warn", raw, NULL, PANIC_ON_WARN_STATIC))
         park_forever("panic_on_warn pre-plant failed");
@@ -3842,6 +3847,7 @@ int main(int argc, char **argv)
         logf("[-] base calibration failed\n");
         return 1;
     }
+    g_memstart = PAGE_OFFSET - g_base;
     prefill_timers(PREFILL_TIMERS);
 
     /* The umhpipe chain is self-contained: no child cred leak is needed,
