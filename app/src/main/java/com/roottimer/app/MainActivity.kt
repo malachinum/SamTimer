@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.mutableStateListOf
@@ -26,6 +28,7 @@ import com.roottimer.app.ui.Accent
 import com.roottimer.app.ui.Danger
 import com.roottimer.app.ui.RootScreen
 import com.roottimer.app.ui.RootTimerColors
+import com.roottimer.app.ui.RunHistorySheet
 import com.roottimer.app.ui.TextPrimary
 import com.roottimer.app.ui.TextSecondary
 import com.roottimer.app.ui.Warn
@@ -53,11 +56,20 @@ class MainActivity : ComponentActivity() {
     private var safeMode by mutableStateOf(false)
     private var showRunConfirm by mutableStateOf(false)
     private var showAutoConfirm by mutableStateOf(false)
+    private var showHistory by mutableStateOf(false)
+    private var history by mutableStateOf<List<RunRecord>>(emptyList())
     private val logs = mutableStateListOf<String>()
 
     private var boundService: IRootService? = null
     private var boundArgs: Shizuku.UserServiceArgs? = null
     private var runRequested = false
+    private var currentRunId: Long? = null
+
+    private val historyListener: () -> Unit = {
+        main.post {
+            if (!isDestroyed) history = RunHistoryStore.load(this)
+        }
+    }
 
     private val permissionResultListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -72,8 +84,19 @@ class MainActivity : ComponentActivity() {
                 main.post {
                     appendLog(getString(R.string.log_permission_denied))
                     setStatus(getString(R.string.status_permission_denied), Danger)
-                    rootLabel = "확인 불가"
-                    rootDetail = "Shizuku 권한이 필요합니다"
+                    rootLabel = getString(R.string.root_unknown)
+                    rootDetail = getString(R.string.root_unknown_detail)
+                    if (runRequested) {
+                        runRequested = false
+                        running.set(false)
+                        isRunning = false
+                        runEnabled = true
+                        updateRootBadge()
+                        finishActiveRun(
+                            RunStatus.ERROR,
+                            note = getString(R.string.status_permission_denied),
+                        )
+                    }
                 }
             }
         }
@@ -95,6 +118,17 @@ class MainActivity : ComponentActivity() {
             shizukuLabel = getString(R.string.shizuku_dead)
             shizukuDot = Danger
             setStatus(getString(R.string.status_shizuku_dead), Danger)
+            if (runRequested) {
+                runRequested = false
+                running.set(false)
+                isRunning = false
+                runEnabled = true
+                updateRootBadge()
+                finishActiveRun(
+                    RunStatus.ERROR,
+                    note = getString(R.string.status_shizuku_dead),
+                )
+            }
         }
     }
 
@@ -113,6 +147,20 @@ class MainActivity : ComponentActivity() {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             boundService = null
+            main.post {
+                if (running.compareAndSet(true, false)) {
+                    runRequested = false
+                    isRunning = false
+                    runEnabled = true
+                    appendLog("error: service disconnected")
+                    setStatus(getString(R.string.status_shizuku_dead), Danger)
+                    updateRootBadge()
+                    finishActiveRun(
+                        RunStatus.ERROR,
+                        note = getString(R.string.status_shizuku_dead),
+                    )
+                }
+            }
         }
     }
 
@@ -128,6 +176,18 @@ class MainActivity : ComponentActivity() {
             .version(2)
         boundArgs = args
         runCatching { Shizuku.bindUserService(args, conn) }
+            .onFailure {
+                if (runRequested) {
+                    runRequested = false
+                    running.set(false)
+                    isRunning = false
+                    runEnabled = true
+                    appendLog("error: ${it.message}")
+                    setStatus(getString(R.string.status_error), Danger)
+                    updateRootBadge()
+                    finishActiveRun(RunStatus.ERROR, note = it.message)
+                }
+            }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,6 +197,8 @@ class MainActivity : ComponentActivity() {
             .getBoolean(Prefs.AUTO_ROOT, false)
         safeMode = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getBoolean(Prefs.SAFE_MODE, false)
+        history = RunHistoryStore.load(this)
+        RunHistoryStore.addListener(historyListener)
         rootLabel = getString(R.string.root_checking)
         shizukuLabel = getString(R.string.shizuku_checking)
         runLabel = getString(R.string.run_root)
@@ -158,6 +220,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = RootTimerColors) {
+                DisposableEffect(isRunning) {
+                    if (isRunning) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    onDispose {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+
                 RootScreen(
                     rootLabel = rootLabel,
                     rootDetail = rootDetail,
@@ -171,6 +244,8 @@ class MainActivity : ComponentActivity() {
                     isRunning = isRunning,
                     autoRoot = autoRoot,
                     logs = logs,
+                    historyCount = history.size,
+                    onOpenHistory = { showHistory = true },
                     onRun = { showRunConfirm = true },
                     onAutoToggle = { checked ->
                         if (checked) showAutoConfirm = true
@@ -190,6 +265,14 @@ class MainActivity : ComponentActivity() {
                         else appendLog("safe mode off: next run restores modules + script dirs")
                     },
                 )
+
+                if (showHistory) {
+                    RunHistorySheet(
+                        records = history,
+                        onDismiss = { showHistory = false },
+                        onClear = { RunHistoryStore.clear(this@MainActivity) },
+                    )
+                }
 
                 if (showRunConfirm) {
                     val alreadyRooted = rootDot == Accent
@@ -258,6 +341,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        history = RunHistoryStore.load(this)
         main.post(badgePoller)
     }
 
@@ -268,6 +352,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        RunHistoryStore.removeListener(historyListener)
+        if (running.compareAndSet(true, false)) {
+            runRequested = false
+            isRunning = false
+            finishActiveRun(RunStatus.INTERRUPTED)
+        }
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
@@ -323,6 +413,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun finishActiveRun(
+        status: RunStatus,
+        exitCode: Int? = null,
+        ksuLoaded: Boolean = false,
+        note: String? = null,
+    ) {
+        val id = currentRunId ?: return
+        currentRunId = null
+        RunHistoryStore.finishRun(
+            context = this,
+            runId = id,
+            status = status,
+            exitCode = exitCode,
+            ksuLoaded = ksuLoaded,
+            note = note,
+            logs = logs.toList(),
+        )
+    }
+
     private fun startRun() {
         val remain = bootSettleRemainingMs()
         if (remain > 0) {
@@ -335,17 +444,21 @@ class MainActivity : ComponentActivity() {
         runLabel = getString(R.string.run_running)
         logs.clear()
         appendLog(getString(R.string.log_run_started))
+        currentRunId = RunHistoryStore.startRun(this, RunSource.MANUAL, safeMode)
         runRequested = true
         if (Shizuku.getVersion() >= 11 && !checkPermission()) {
             setStatus(getString(R.string.status_requesting), Warn)
             runCatching { Shizuku.requestPermission(REQ_PERM) }
                 .onFailure {
-                    runRequested = false
-                    running.set(false)
-                    isRunning = false
-                    runEnabled = true
-                    appendLog("error: ${it.message}")
-                    setStatus(getString(R.string.status_request_failed), Danger)
+                    if (running.compareAndSet(true, false)) {
+                        runRequested = false
+                        isRunning = false
+                        runEnabled = true
+                        appendLog("error: ${it.message}")
+                        setStatus(getString(R.string.status_request_failed), Danger)
+                        updateRootBadge()
+                        finishActiveRun(RunStatus.ERROR, note = it.message)
+                    }
                 }
             return
         }
@@ -377,15 +490,18 @@ class MainActivity : ComponentActivity() {
         appendLog(getString(R.string.log_settle_wait, (remainMs + 999) / 1000))
         Thread {
             var left = remainMs
-            while (left > 0) {
+            while (left > 0 && !isFinishing && !isDestroyed) {
                 main.post {
-                    setStatus(getString(R.string.status_settle_fmt, (left + 999) / 1000), Warn)
+                    if (!isDestroyed) {
+                        setStatus(getString(R.string.status_settle_fmt, (left + 999) / 1000), Warn)
+                    }
                 }
                 val step = minOf(1_000L, left)
                 Thread.sleep(step)
                 left -= step
             }
             main.post {
+                if (isFinishing || isDestroyed) return@post
                 appendLog(getString(R.string.log_settle_done))
                 isRunning = false
                 updateRootBadge()
@@ -406,21 +522,25 @@ class MainActivity : ComponentActivity() {
 
             override fun onComplete(exitCode: Int, ksuLoaded: Boolean) {
                 main.post {
+                    if (!running.compareAndSet(true, false)) return@post
                     appendLog(getString(R.string.log_exit_fmt, exitCode, ksuLoaded))
-                    if (ksuLoaded) {
+                    val status = if (ksuLoaded) {
                         appendLog(getString(R.string.log_root_ok))
                         setStatus(getString(R.string.status_root_ok), Accent)
+                        RunStatus.SUCCESS
                     } else if (exitCode == 0) {
                         appendLog(getString(R.string.log_unverified))
                         setStatus(getString(R.string.status_done_unverified), Warn)
+                        RunStatus.UNVERIFIED
                     } else {
                         appendLog(getString(R.string.log_failed))
                         setStatus(getString(R.string.status_failed_fmt, exitCode), Danger)
+                        RunStatus.FAILED
                     }
-                    running.set(false)
                     isRunning = false
                     runEnabled = true
                     updateRootBadge()
+                    finishActiveRun(status, exitCode = exitCode, ksuLoaded = ksuLoaded)
                     // Keep the UserService bound: the badge poller uses it to
                     // read /proc/modules (the app uid cannot).  Unbound in
                     // onDestroy.
@@ -430,12 +550,13 @@ class MainActivity : ComponentActivity() {
         runCatching { service.runExploit(cb) }
             .onFailure {
                 main.post {
+                    if (!running.compareAndSet(true, false)) return@post
                     appendLog("error: ${it.message}")
                     setStatus(getString(R.string.status_error), Danger)
-                    running.set(false)
                     isRunning = false
                     runEnabled = true
-                    runLabel = "루트 실행"
+                    updateRootBadge()
+                    finishActiveRun(RunStatus.ERROR, note = it.message)
                 }
             }
     }

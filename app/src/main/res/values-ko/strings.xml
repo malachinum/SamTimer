@@ -89,4 +89,29 @@
     <string name="notif_bind_fail_fmt">UserService 바인딩 실패: %1$s</string>
     <string name="notif_fail_exit_fmt">자동 루트 실패 (exit=%1$d)</string>
     <string name="notif_disabled_hint">자동 루트를 비활성화했습니다 — 앱에서 수동 재시도하세요</string>
+
+    <!-- Keep awake -->
+    <string name="keep_awake_hint">루팅 중 화면 켜짐 유지</string>
+
+    <!-- Run history -->
+    <string name="history_button">기록</string>
+    <string name="history_title">실행 기록</string>
+    <string name="history_summary_fmt">총 %1$d회 · %2$d회 성공</string>
+    <string name="history_clear">비우기</string>
+    <string name="history_clear_title">실행 기록 삭제</string>
+    <string name="history_clear_msg">저장된 모든 실행 기록을 삭제할까요?</string>
+    <string name="history_clear_confirm">삭제</string>
+    <string name="history_empty">실행 기록이 없습니다</string>
+    <string name="history_empty_desc">수동 실행 및 자동 루트 기록이 여기에 저장됩니다.</string>
+    <string name="history_status_running">실행 중</string>
+    <string name="history_status_success">성공</string>
+    <string name="history_status_unverified">미확인</string>
+    <string name="history_status_failed">실패</string>
+    <string name="history_status_error">오류</string>
+    <string name="history_status_interrupted">중단됨</string>
+    <string name="history_source_manual">수동</string>
+    <string name="history_source_auto">자동</string>
+    <string name="history_safe_mode">안전 부팅</string>
+    <string name="history_exit_fmt">exit=%1$d</string>
+    <string name="history_no_logs">저장된 로그가 없습니다</string>
 </resources>

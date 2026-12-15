@@ -19,8 +19,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Button
@@ -72,6 +74,16 @@ fun StatusRow(label: String, value: String, dotColor: Color) {
     }
 }
 
+/** Shared monospace terminal color rules for live logs and saved run history logs. */
+internal fun logLineColor(line: String): Color = when {
+    line.contains("ROOT OK") || line.contains("KSU_LOADED") ||
+        line.contains("성공") || line.contains("verified") -> Accent
+    line.contains("실패") || line.contains("error") ||
+        line.contains("[-]") -> Danger
+    line.contains("[!]") || line.contains("warn") -> Warn
+    else -> Color(0xFFB7C2CE)
+}
+
 @Composable
 fun RootScreen(
     rootLabel: String,
@@ -86,6 +98,8 @@ fun RootScreen(
     isRunning: Boolean,
     autoRoot: Boolean,
     logs: List<String>,
+    historyCount: Int,
+    onOpenHistory: () -> Unit,
     onRun: () -> Unit,
     onAutoToggle: (Boolean) -> Unit,
     safeMode: Boolean,
@@ -114,6 +128,35 @@ fun RootScreen(
                         color = TextPrimary
                     )
                     Spacer(Modifier.weight(1f))
+                    Surface(
+                        onClick = onOpenHistory,
+                        color = Surface2,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.History,
+                                contentDescription = stringResource(R.string.history_button),
+                                tint = if (historyCount > 0) Accent else TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (historyCount > 0) {
+                                    "${stringResource(R.string.history_button)} ($historyCount)"
+                                } else {
+                                    stringResource(R.string.history_button)
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Surface(
                         color = Surface2,
                         shape = RoundedCornerShape(50)
@@ -221,7 +264,28 @@ fun RootScreen(
                     color = statusColor,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
+            }
+            if (isRunning) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.BrightnessHigh,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        stringResource(R.string.keep_awake_hint),
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
             }
 
             Spacer(Modifier.height(6.dp))
@@ -344,20 +408,12 @@ fun RootScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     items(logs) { line ->
-                        val color = when {
-                            line.contains("ROOT OK") || line.contains("KSU_LOADED") ||
-                                line.contains("성공") || line.contains("verified") -> Accent
-                            line.contains("실패") || line.contains("error") ||
-                                line.contains("[-]") -> Danger
-                            line.contains("[!]") || line.contains("warn") -> Warn
-                            else -> Color(0xFFB7C2CE)
-                        }
                         Text(
                             line,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = color
+                            color = logLineColor(line)
                         )
                     }
                 }
