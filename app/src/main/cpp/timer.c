@@ -1195,11 +1195,9 @@ static void build_payload(unsigned char *buf, size_t off,
  * Shape copied verbatim from BuSung-dev/Root-My-Galaxy-Payloads
  * su_daemon.c:run_kernelsu_late_load -- the upstream flow verified across
  * the supported Samsung fleet (fusion-s24u inherited it from them):
- *   - ksud late-load --package-name <manager> (auto-detected at stage
- *     time: official KernelSU Manager v3.3.2 / build 32767-7 is
- *     me.weishu.kernelsu, KernelSU-Next is com.rifsxd.ksunext; no
- *     --allow-shell: su must come from the manager app only;
- *     no --kmi: ksud picks its embedded module from the running kernel)
+ *   - ksud late-load --ephemeral --package-name me.weishu.kernelsu
+ *     (no --allow-shell: su must come from the manager app only;
+ *      no --kmi: ksud picks its embedded module from the running kernel)
  *   - executed through the /system/bin/logcat bind mount the C side set up
  *     in a private mount namespace (Android 16+ KDP SIGKILLs a directly
  *     exec'ed kdp-variant ksud); the namespace dies with this worker, so
@@ -1270,24 +1268,6 @@ static void write_ksu_script(void)
         "[ -x \"$KSUD\" ] || KSUD=/data/local/tmp/ksud\n"
         "if [ ! -x \"$KSUD\" ]; then echo '[ksu] ksud missing'; exit 1; fi\n"
         "echo \"[ksu] ksud=$KSUD size=$(stat -c %s \"$KSUD\" 2>/dev/null)\"\n"
-        /* The manager package is fixed into the driver by late-load and is
-         * the only app allowed to authorize su.  The bundled ksud is
-         * KernelSU-Next, but the installed manager may be official KernelSU
-         * v3.3.2 (build 32767-7, me.weishu.kernelsu) or KernelSU-Next
-         * (com.rifsxd.ksunext).  Detect it from /data (same init context the
-         * prefs read below relies on); prefer KernelSU-Next when both exist
-         * because it matches the bundled module. */
-        "MGR=com.rifsxd.ksunext\n"
-        "KSUN=0\n"
-        "for d in /data/app/*/com.rifsxd.ksunext-*; do [ -e \"$d\" ] && KSUN=1; done\n"
-        "[ -e /data/user/0/com.rifsxd.ksunext ] && KSUN=1\n"
-        "if [ \"$KSUN\" = 0 ]; then\n"
-        "  KSU=0\n"
-        "  for d in /data/app/*/me.weishu.kernelsu-*; do [ -e \"$d\" ] && KSU=1; done\n"
-        "  [ -e /data/user/0/me.weishu.kernelsu ] && KSU=1\n"
-        "  [ \"$KSU\" = 1 ] && MGR=me.weishu.kernelsu\n"
-        "fi\n"
-        "echo \"[ksu] manager=$MGR\"\n"
         /* Version marker for the app's status card (matches "version=ksud").
          * Through the bind mount only: a direct ksud exec is KDP-killed.
          * The C side sets the mount up before this script runs. */
@@ -1315,12 +1295,12 @@ static void write_ksu_script(void)
         "grep -qiE 'ksud|kernelsu'; then\n"
         "  echo '[ksu] bind mount active, exec via logcat path'\n"
         "  /system/bin/logcat late-load "
-        "--package-name \"$MGR\"\n"
+        "--package-name com.rifsxd.ksunext\n"
         "  RC=$?\n"
         "else\n"
         "  echo '[ksu] no bind mount; direct exec (KDP may kill)'\n"
         "  \"$KSUD\" late-load "
-        "--package-name \"$MGR\"\n"
+        "--package-name com.rifsxd.ksunext\n"
         "  RC=$?\n"
         "fi\n"
         "echo \"[ksu] late-load rc=$RC\"\n"

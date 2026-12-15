@@ -21,7 +21,7 @@ One-tap Android root for Samsung Galaxy devices, built around the
 | Exploit | CVE-2026-98260 (timer.c payload, built by Gradle) |
 | Root module | KernelSU-Next 3.4.2 (`ksud-next-generic-kdp`, android14-6.1 no-patch-text) |
 | Execution context | Shizuku shell (uid 2000) |
-| su authorization | KernelSU Manager v3.3.2 (build `32767-7`, `me.weishu.kernelsu`) or KernelSU-Next (`com.rifsxd.ksunext`), domain `u:r:ksu:s0` |
+| su authorization | KernelSU-Next manager (`com.rifsxd.ksunext`), domain `u:r:ksu:s0` |
 | Root lifetime | Per-boot (ephemeral — cleared on reboot) |
 
 Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
@@ -53,10 +53,8 @@ Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
 
 1. **Shizuku** running (wireless debugging). For auto-root: enable Shizuku's
    boot auto-start and grant its permission to SamTimer once.
-2. **A KernelSU manager** installed — su is only granted to apps the
-   manager authorizes. SamTimer auto-detects the installed one: official
-   **KernelSU Manager v3.3.2** (build `32767-7`, `me.weishu.kernelsu`) or
-   **KernelSU-Next** (`com.rifsxd.ksunext`).
+2. **KernelSU-Next manager** (`com.rifsxd.ksunext`) installed — su is only
+   granted to apps the manager authorizes.
 
 ## Build
 
@@ -77,7 +75,7 @@ Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
 
 1. Start Shizuku, open SamTimer
 2. Tap **Root now** → confirm → wait 1–7 minutes
-3. Grant `su` to your apps in the KernelSU manager
+3. Grant `su` to your apps in the KernelSU-Next manager
 4. Optionally enable **Auto-root after reboot**
 
 ## Chain
@@ -88,9 +86,7 @@ Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
    the policy-loaded flag and breaks every property write)
 2. The root worker adopts `u:r:init:s0`, binds `ksud` over `/system/bin/logcat`
    inside a private mount namespace (KDP-safe exec) and runs
-   `late-load --package-name <manager>` — auto-detected as
-   `me.weishu.kernelsu` for official KernelSU Manager v3.3.2 or
-   `com.rifsxd.ksunext` for KernelSU-Next
+   `late-load --package-name com.rifsxd.ksunext`
 3. KernelSU-Next loads (no-patch-text build — live text patching panics on
    Exynos 2400), SELinux is restored to enforcing by ksud
 4. Success is verified through the KSU driver's `reboot()` backdoor ioctl
@@ -118,8 +114,7 @@ Tested on **SM-A556E/DS** (e1s, Exynos 1480), kernel
   ReSukiSU; `ksud-next-generic-kdp` (KernelSU-Next 3.4.2) used here
 - [tiann/KernelSU](https://github.com/tiann/KernelSU) ·
   [KernelSU-Next/KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) —
-  the root module lineage; the official manager line is supported from
-  v3.3.2 (build `32767-7`, `me.weishu.kernelsu`)
+  the root module lineage
 - [DirtyFrag](https://github.com/mitschud/DirtyFrag) (CVE-2026-43284, DFRoot
   lineage) — the autorun / failed-run-interlock pattern
 - [Shizuku](https://github.com/RikkaApps/Shizuku) — shell-uid execution
