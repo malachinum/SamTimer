@@ -1,12 +1,9 @@
 package com.roottimer.app
 
-import android.content.ComponentName
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -16,32 +13,29 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import com.roottimer.app.ui.Accent
 import com.roottimer.app.ui.Danger
 import com.roottimer.app.ui.RootScreen
 import com.roottimer.app.ui.RootTimerColors
-import com.roottimer.app.ui.RunHistorySheet
-import com.roottimer.app.ui.TextPrimary
 import com.roottimer.app.ui.TextSecondary
 import com.roottimer.app.ui.Warn
 import rikka.shizuku.Shizuku
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
-    private val running = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
+    private val settleToken = AtomicLong(0)
 
-    // ── Compose state ────────────────────────────────────────────────
     private var rootLabel by mutableStateOf("")
     private var rootDetail by mutableStateOf(" ")
     private var rootDot by mutableStateOf(Color(0xFF8B98A5))
@@ -60,14 +54,33 @@ class MainActivity : ComponentActivity() {
     private var history by mutableStateOf<List<RunRecord>>(emptyList())
     private val logs = mutableStateListOf<String>()
 
-    private var boundService: IRootService? = null
-    private var boundArgs: Shizuku.UserServiceArgs? = null
-    private var runRequested = false
-    private var currentRunId: Long? = null
+    private var pendingRunAfterPermission = false
+    private var keepScreenOn = false
 
-    private val historyListener: () -> Unit = {
-        main.post {
-            if (!isDestroyed) history = RunHistoryStore.load(this)
+    private val runnerListener = object : RootRunner.Listener {
+        override fun onRunStarted(trigger: RunTrigger, safeMode: Boolean) {
+            if (destroyed.get()) return
+            logs.clear()
+            appendLog(getString(R.string.log_run_started))
+            updateRunningUi(true)
+            setStatus(getString(R.string.status_running), Warn)
+        }
+
+        override fun onLog(line: String) {
+            if (destroyed.get()) return
+            appendLog(line)
+        }
+
+        override fun onRunFinished(result: RootRunner.RunResult) {
+            if (destroyed.get()) return
+            handleRunFinished(result)
+        }
+
+        override fun onServiceDisconnected() {
+            if (destroyed.get()) return
+            if (!isRunning) {
+                setStatus(getString(R.string.status_service_disconnected), Danger)
+            }
         }
     }
 
@@ -77,117 +90,50 @@ class MainActivity : ComponentActivity() {
                 grantResult == PackageManager.PERMISSION_GRANTED
             ) {
                 main.post {
+                    if (destroyed.get()) return@post
                     appendLog(getString(R.string.log_granted))
-                    ensureBound()
+                    RootRunner.ensureBound()
+                    if (pendingRunAfterPermission) beginRun()
                 }
-            } else {
+            } else if (requestCode == REQ_PERM) {
                 main.post {
+                    if (destroyed.get()) return@post
+                    pendingRunAfterPermission = false
                     appendLog(getString(R.string.log_permission_denied))
                     setStatus(getString(R.string.status_permission_denied), Danger)
+                    if (isRunning) updateRunningUi(false)
                     rootLabel = getString(R.string.root_unknown)
                     rootDetail = getString(R.string.root_unknown_detail)
-                    if (runRequested) {
-                        runRequested = false
-                        running.set(false)
-                        isRunning = false
-                        runEnabled = true
-                        updateRootBadge()
-                        finishActiveRun(
-                            RunStatus.ERROR,
-                            note = getString(R.string.status_permission_denied),
-                        )
-                    }
+                    rootDot = Warn
                 }
             }
         }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         main.post {
+            if (destroyed.get()) return@post
             shizukuLabel = getString(R.string.shizuku_connected)
             shizukuDot = Accent
-            runEnabled = true
-            // 권한이 이미 있으면 상태 조회용으로 서비스를 바인딩해 둔다
-            if (checkPermission()) ensureBound() else runCatching {
-                Shizuku.requestPermission(REQ_PERM)
+            runEnabled = !isRunning
+            if (checkPermission()) {
+                RootRunner.ensureBound()
+            } else if (!pendingRunAfterPermission) {
+                runCatching { Shizuku.requestPermission(REQ_PERM) }
             }
         }
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         main.post {
+            if (destroyed.get()) return@post
             shizukuLabel = getString(R.string.shizuku_dead)
             shizukuDot = Danger
-            setStatus(getString(R.string.status_shizuku_dead), Danger)
-            if (runRequested) {
-                runRequested = false
-                running.set(false)
-                isRunning = false
-                runEnabled = true
-                updateRootBadge()
-                finishActiveRun(
-                    RunStatus.ERROR,
-                    note = getString(R.string.status_shizuku_dead),
-                )
+            if (!isRunning) {
+                runEnabled = false
+                setStatus(getString(R.string.status_shizuku_dead), Danger)
             }
+            RootRunner.onShizukuDead()
         }
-    }
-
-    private val conn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            if (binder?.pingBinder() != true) return
-            val service = IRootService.Stub.asInterface(binder)
-            boundService = service
-            if (runRequested) {
-                runRequested = false
-                launch(service)
-            } else {
-                main.post { updateRootBadge() }
-            }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            boundService = null
-            main.post {
-                if (running.compareAndSet(true, false)) {
-                    runRequested = false
-                    isRunning = false
-                    runEnabled = true
-                    appendLog("error: service disconnected")
-                    setStatus(getString(R.string.status_shizuku_dead), Danger)
-                    updateRootBadge()
-                    finishActiveRun(
-                        RunStatus.ERROR,
-                        note = getString(R.string.status_shizuku_dead),
-                    )
-                }
-            }
-        }
-    }
-
-    /** Bind the UserService for status queries (and reuse it for runs). */
-    private fun ensureBound() {
-        if (boundService != null || !checkPermission()) return
-        val args = Shizuku.UserServiceArgs(
-            ComponentName(packageName, RootService::class.java.name)
-        )
-            .daemon(false)
-            .processNameSuffix("roottimer")
-            .debuggable(false)
-            .version(2)
-        boundArgs = args
-        runCatching { Shizuku.bindUserService(args, conn) }
-            .onFailure {
-                if (runRequested) {
-                    runRequested = false
-                    running.set(false)
-                    isRunning = false
-                    runEnabled = true
-                    appendLog("error: ${it.message}")
-                    setStatus(getString(R.string.status_error), Danger)
-                    updateRootBadge()
-                    finishActiveRun(RunStatus.ERROR, note = it.message)
-                }
-            }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -197,11 +143,12 @@ class MainActivity : ComponentActivity() {
             .getBoolean(Prefs.AUTO_ROOT, false)
         safeMode = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getBoolean(Prefs.SAFE_MODE, false)
-        history = RunHistoryStore.load(this)
-        RunHistoryStore.addListener(historyListener)
         rootLabel = getString(R.string.root_checking)
         shizukuLabel = getString(R.string.shizuku_checking)
         runLabel = getString(R.string.run_root)
+
+        RootRunner.init(applicationContext)
+        history = RunHistory.load(this)
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
@@ -211,26 +158,25 @@ class MainActivity : ComponentActivity() {
             shizukuLabel = getString(R.string.shizuku_connected)
             shizukuDot = Accent
             runEnabled = true
+            if (checkPermission()) RootRunner.ensureBound()
         } else {
             shizukuLabel = getString(R.string.shizuku_waiting)
             shizukuDot = Warn
             setStatus(getString(R.string.status_shizuku_start), Warn)
         }
-        updateRootBadge()
+
+        val snapshot = RootRunner.attach(runnerListener)
+        if (snapshot.running) {
+            logs.clear()
+            logs.addAll(snapshot.logs)
+            updateRunningUi(true)
+            setStatus(getString(R.string.status_running), Warn)
+        } else {
+            updateRootBadge()
+        }
 
         setContent {
             MaterialTheme(colorScheme = RootTimerColors) {
-                DisposableEffect(isRunning) {
-                    if (isRunning) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    }
-                    onDispose {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    }
-                }
-
                 RootScreen(
                     rootLabel = rootLabel,
                     rootDetail = rootDetail,
@@ -244,8 +190,6 @@ class MainActivity : ComponentActivity() {
                     isRunning = isRunning,
                     autoRoot = autoRoot,
                     logs = logs,
-                    historyCount = history.size,
-                    onOpenHistory = { showHistory = true },
                     onRun = { showRunConfirm = true },
                     onAutoToggle = { checked ->
                         if (checked) showAutoConfirm = true
@@ -264,15 +208,18 @@ class MainActivity : ComponentActivity() {
                         if (checked) appendLog("safe mode: next run blocks modules + script dirs")
                         else appendLog("safe mode off: next run restores modules + script dirs")
                     },
+                    history = history,
+                    showHistory = showHistory,
+                    onOpenHistory = {
+                        refreshHistory()
+                        showHistory = true
+                    },
+                    onCloseHistory = { showHistory = false },
+                    onClearHistory = {
+                        RunHistory.clear(this)
+                        refreshHistory()
+                    },
                 )
-
-                if (showHistory) {
-                    RunHistorySheet(
-                        records = history,
-                        onDismiss = { showHistory = false },
-                        onClear = { RunHistoryStore.clear(this@MainActivity) },
-                    )
-                }
 
                 if (showRunConfirm) {
                     val alreadyRooted = rootDot == Accent
@@ -341,7 +288,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        history = RunHistoryStore.load(this)
+        if (destroyed.get()) return
+        refreshHistory()
         main.post(badgePoller)
     }
 
@@ -351,39 +299,28 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        RunHistoryStore.removeListener(historyListener)
-        if (running.compareAndSet(true, false)) {
-            runRequested = false
-            isRunning = false
-            finishActiveRun(RunStatus.INTERRUPTED)
-        }
+        destroyed.set(true)
+        settleToken.incrementAndGet()
+        main.removeCallbacksAndMessages(null)
+        updateKeepScreenOn(false)
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
-        boundArgs?.let { runCatching { Shizuku.unbindUserService(it, conn, true) } }
+        RootRunner.detach(runnerListener)
+        super.onDestroy()
     }
 
     private val badgePoller = object : Runnable {
         override fun run() {
+            if (destroyed.get()) return
             updateRootBadge()
             main.postDelayed(this, 3000)
         }
     }
 
     private fun updateRootBadge() {
-        if (running.get()) return
-        val rooted = try {
-            File("/proc/modules").useLines { lines ->
-                lines.any { it.startsWith("kernelsu ") }
-            }
-        } catch (_: Exception) {
-            null
-        } ?: try {
-            boundService?.isRooted()
-        } catch (_: Exception) {
-            null
-        } ?: run {
+        if (destroyed.get() || RootRunner.isRunning() || isRunning) return
+        val rooted = RootRunner.queryRooted() ?: run {
             rootLabel = getString(R.string.root_unknown)
             rootDetail = getString(R.string.root_unknown_detail)
             rootDot = Warn
@@ -413,156 +350,144 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun finishActiveRun(
-        status: RunStatus,
-        exitCode: Int? = null,
-        ksuLoaded: Boolean = false,
-        note: String? = null,
-    ) {
-        val id = currentRunId ?: return
-        currentRunId = null
-        RunHistoryStore.finishRun(
-            context = this,
-            runId = id,
-            status = status,
-            exitCode = exitCode,
-            ksuLoaded = ksuLoaded,
-            note = note,
-            logs = logs.toList(),
-        )
-    }
-
     private fun startRun() {
+        if (destroyed.get() || RootRunner.isRunning() || isRunning) return
         val remain = bootSettleRemainingMs()
         if (remain > 0) {
             waitBootSettle(remain)
             return
         }
-        if (!running.compareAndSet(false, true)) return
-        isRunning = true
-        runEnabled = false
-        runLabel = getString(R.string.run_running)
-        logs.clear()
-        appendLog(getString(R.string.log_run_started))
-        currentRunId = RunHistoryStore.startRun(this, RunSource.MANUAL, safeMode)
-        runRequested = true
+        pendingRunAfterPermission = false
         if (Shizuku.getVersion() >= 11 && !checkPermission()) {
+            pendingRunAfterPermission = true
+            updateRunningUi(true)
             setStatus(getString(R.string.status_requesting), Warn)
             runCatching { Shizuku.requestPermission(REQ_PERM) }
                 .onFailure {
-                    if (running.compareAndSet(true, false)) {
-                        runRequested = false
-                        isRunning = false
-                        runEnabled = true
-                        appendLog("error: ${it.message}")
-                        setStatus(getString(R.string.status_request_failed), Danger)
-                        updateRootBadge()
-                        finishActiveRun(RunStatus.ERROR, note = it.message)
-                    }
+                    pendingRunAfterPermission = false
+                    updateRunningUi(false)
+                    appendLog("error: ${it.message}")
+                    setStatus(getString(R.string.status_request_failed), Danger)
                 }
             return
         }
-        val svc = boundService
-        if (svc != null) {
-            runRequested = false
-            launch(svc)
-        } else {
-            ensureBound() // onServiceConnected launches it
-        }
+        beginRun()
     }
 
-    /** Pause a run until the end of the post-boot settle window: the system
-     *  is still churning for 3 minutes after boot_completed and load spikes
-     *  eat the UAF race, so a manual run pressed too early is held back
-     *  (with a countdown) rather than thrown away. */
+    private fun beginRun() {
+        pendingRunAfterPermission = false
+        if (destroyed.get()) return
+        if (!RootRunner.startRun(RunTrigger.MANUAL, safeMode)) {
+            updateRunningUi(false)
+            appendLog("error: run could not start (Shizuku unavailable or busy)")
+            setStatus(getString(R.string.status_error), Danger)
+            return
+        }
+        updateRunningUi(true)
+        setStatus(getString(R.string.status_running), Warn)
+    }
+
     private fun bootSettleRemainingMs(): Long {
         val at = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getLong(Prefs.BOOT_AT_ELAPSED, -1L)
-        if (at < 0) return 0L // no boot record (e.g. fresh install mid-boot)
+        if (at < 0) return 0L
         val delta = android.os.SystemClock.elapsedRealtime() - at
         return if (delta in 0 until BOOT_SETTLE_MS) BOOT_SETTLE_MS - delta else 0L
     }
 
     private fun waitBootSettle(remainMs: Long) {
-        isRunning = true
-        runEnabled = false
-        runLabel = getString(R.string.run_running)
+        updateRunningUi(true)
         appendLog(getString(R.string.log_settle_wait, (remainMs + 999) / 1000))
+        val token = settleToken.incrementAndGet()
         Thread {
             var left = remainMs
-            while (left > 0 && !isFinishing && !isDestroyed) {
+            while (left > 0) {
+                if (destroyed.get() || settleToken.get() != token) return@Thread
+                val remaining = left
                 main.post {
-                    if (!isDestroyed) {
-                        setStatus(getString(R.string.status_settle_fmt, (left + 999) / 1000), Warn)
+                    if (!destroyed.get() && settleToken.get() == token) {
+                        setStatus(getString(R.string.status_settle_fmt, (remaining + 999) / 1000), Warn)
                     }
                 }
                 val step = minOf(1_000L, left)
-                Thread.sleep(step)
+                try {
+                    Thread.sleep(step)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
                 left -= step
             }
             main.post {
-                if (isFinishing || isDestroyed) return@post
+                if (destroyed.get() || settleToken.get() != token) return@post
                 appendLog(getString(R.string.log_settle_done))
-                isRunning = false
+                updateRunningUi(false)
                 updateRootBadge()
                 startRun()
             }
         }.start()
     }
 
-    private fun checkPermission(): Boolean =
-        Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-
-    private fun launch(service: IRootService) {
-        setStatus(getString(R.string.status_running), Warn)
-        val cb = object : IRootCallback.Stub() {
-            override fun onLog(line: String) {
-                main.post { appendLog(line) }
+    private fun handleRunFinished(result: RootRunner.RunResult) {
+        appendLog(getString(R.string.log_exit_fmt, result.exitCode ?: -1, result.ksuLoaded))
+        when (result.status) {
+            RunStatus.SUCCESS -> {
+                appendLog(getString(R.string.log_root_ok))
+                setStatus(getString(R.string.status_root_ok), Accent)
             }
-
-            override fun onComplete(exitCode: Int, ksuLoaded: Boolean) {
-                main.post {
-                    if (!running.compareAndSet(true, false)) return@post
-                    appendLog(getString(R.string.log_exit_fmt, exitCode, ksuLoaded))
-                    val status = if (ksuLoaded) {
-                        appendLog(getString(R.string.log_root_ok))
-                        setStatus(getString(R.string.status_root_ok), Accent)
-                        RunStatus.SUCCESS
-                    } else if (exitCode == 0) {
-                        appendLog(getString(R.string.log_unverified))
-                        setStatus(getString(R.string.status_done_unverified), Warn)
-                        RunStatus.UNVERIFIED
-                    } else {
-                        appendLog(getString(R.string.log_failed))
-                        setStatus(getString(R.string.status_failed_fmt, exitCode), Danger)
-                        RunStatus.FAILED
-                    }
-                    isRunning = false
-                    runEnabled = true
-                    updateRootBadge()
-                    finishActiveRun(status, exitCode = exitCode, ksuLoaded = ksuLoaded)
-                    // Keep the UserService bound: the badge poller uses it to
-                    // read /proc/modules (the app uid cannot).  Unbound in
-                    // onDestroy.
-                }
+            RunStatus.UNVERIFIED -> {
+                appendLog(getString(R.string.log_unverified))
+                setStatus(getString(R.string.status_done_unverified), Warn)
             }
+            RunStatus.INTERRUPTED -> {
+                result.error?.let { appendLog("error: $it") }
+                appendLog(getString(R.string.log_run_interrupted))
+                setStatus(getString(R.string.status_run_interrupted), Danger)
+            }
+            RunStatus.FAILED -> {
+                result.error?.let { appendLog("error: $it") }
+                appendLog(getString(R.string.log_failed))
+                setStatus(getString(R.string.status_failed_fmt, result.exitCode ?: -1), Danger)
+            }
+            RunStatus.RUNNING -> Unit
         }
-        runCatching { service.runExploit(cb) }
-            .onFailure {
-                main.post {
-                    if (!running.compareAndSet(true, false)) return@post
-                    appendLog("error: ${it.message}")
-                    setStatus(getString(R.string.status_error), Danger)
-                    isRunning = false
-                    runEnabled = true
-                    updateRootBadge()
-                    finishActiveRun(RunStatus.ERROR, note = it.message)
-                }
-            }
+        updateRunningUi(false)
+        refreshHistory()
+        updateRootBadge()
+    }
+
+    private fun updateRunningUi(active: Boolean) {
+        isRunning = active
+        runEnabled = !active && runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        runLabel = when {
+            active -> getString(R.string.run_running)
+            rootDot == Accent -> getString(R.string.run_reroot)
+            else -> getString(R.string.run_root)
+        }
+        updateKeepScreenOn(active)
+    }
+
+    private fun updateKeepScreenOn(active: Boolean) {
+        if (active == keepScreenOn) return
+        keepScreenOn = active
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun refreshHistory() {
+        history = RunHistory.load(this)
+    }
+
+    private fun checkPermission(): Boolean = try {
+        Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    } catch (_: Exception) {
+        false
     }
 
     private fun appendLog(line: String) {
-        if (logs.size > 4000) return // hard cap
+        if (logs.size >= 4000) return
         logs.add(line)
     }
 
@@ -574,7 +499,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val REQ_PERM = 101
         private const val REQ_NOTIF = 102
-        /** Auto-root and manual runs both hold this long after boot_completed. */
         private const val BOOT_SETTLE_MS = 180_000L
     }
 }

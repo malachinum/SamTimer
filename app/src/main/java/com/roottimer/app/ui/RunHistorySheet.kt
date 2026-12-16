@@ -1,37 +1,26 @@
 package com.roottimer.app.ui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,58 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roottimer.app.R
 import com.roottimer.app.RunRecord
-import com.roottimer.app.RunSource
 import com.roottimer.app.RunStatus
-import java.text.DateFormat
+import com.roottimer.app.RunTrigger
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private data class StatusPresentation(
-    val labelRes: Int,
-    val color: Color,
-    val icon: ImageVector,
-)
-
-private fun statusPresentation(status: RunStatus): StatusPresentation = when (status) {
-    RunStatus.RUNNING -> StatusPresentation(
-        R.string.history_status_running,
-        Warn,
-        Icons.Filled.Schedule,
-    )
-    RunStatus.SUCCESS -> StatusPresentation(
-        R.string.history_status_success,
-        Accent,
-        Icons.Filled.CheckCircle,
-    )
-    RunStatus.UNVERIFIED -> StatusPresentation(
-        R.string.history_status_unverified,
-        Warn,
-        Icons.Filled.Warning,
-    )
-    RunStatus.INTERRUPTED -> StatusPresentation(
-        R.string.history_status_interrupted,
-        Warn,
-        Icons.Filled.Warning,
-    )
-    RunStatus.FAILED -> StatusPresentation(
-        R.string.history_status_failed,
-        Danger,
-        Icons.Filled.Error,
-    )
-    RunStatus.ERROR -> StatusPresentation(
-        R.string.history_status_error,
-        Danger,
-        Icons.Filled.Error,
-    )
-}
-
-private fun formatDuration(durationMs: Long): String {
-    if (durationMs < 1_000L) return "<1s"
-    val totalSeconds = durationMs / 1_000L
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    return if (minutes > 0) "${minutes}m ${seconds}s" else "${seconds}s"
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,14 +55,6 @@ fun RunHistorySheet(
     onClear: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var expandedId by remember { mutableStateOf<Long?>(null) }
-    var showClearConfirm by remember { mutableStateOf(false) }
-
-    val dateFormatter = remember {
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault())
-    }
-    val successCount = remember(records) { records.count { it.status == RunStatus.SUCCESS } }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -131,247 +64,182 @@ fun RunHistorySheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 560.dp)
+                .fillMaxHeight(0.85f)
+                .padding(horizontal = 16.dp)
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
+                    .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Filled.History,
-                    contentDescription = null,
-                    tint = Accent,
-                    modifier = Modifier.size(22.dp),
+                Text(
+                    stringResource(R.string.history_title),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.history_title),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                    )
-                    if (records.isNotEmpty()) {
-                        Text(
-                            stringResource(
-                                R.string.history_summary_fmt,
-                                records.size,
-                                successCount,
-                            ),
-                            fontSize = 12.sp,
-                            color = TextSecondary,
-                        )
-                    }
-                }
                 if (records.isNotEmpty()) {
-                    IconButton(onClick = { showClearConfirm = true }) {
-                        Icon(
-                            Icons.Filled.DeleteOutline,
-                            contentDescription = stringResource(R.string.history_clear),
-                            tint = TextSecondary,
+                    TextButton(onClick = onClear) {
+                        Text(
+                            stringResource(R.string.history_clear),
+                            color = Danger,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = Surface2)
-
             if (records.isEmpty()) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                        .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Filled.History,
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(38.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            stringResource(R.string.history_empty),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stringResource(R.string.history_empty_desc),
-                            fontSize = 12.sp,
-                            color = TextSecondary,
-                        )
-                    }
+                    Text(
+                        stringResource(R.string.history_empty),
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                    )
                 }
             } else {
                 LazyColumn(
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     items(records, key = { it.id }) { record ->
-                        RunHistoryCard(
-                            record = record,
-                            formattedTime = dateFormatter.format(Date(record.startedAtMs)),
-                            expanded = expandedId == record.id,
-                            onToggleExpand = {
-                                expandedId = if (expandedId == record.id) null else record.id
-                            },
-                        )
+                        RunHistoryCard(record)
                     }
                 }
             }
         }
     }
-
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = {
-                Text(
-                    stringResource(R.string.history_clear_title),
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = { Text(stringResource(R.string.history_clear_msg)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirm = false
-                        expandedId = null
-                        onClear()
-                    }
-                ) {
-                    Text(
-                        stringResource(R.string.history_clear_confirm),
-                        color = Danger,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text(stringResource(R.string.dialog_cancel))
-                }
-            },
-        )
-    }
 }
 
 @Composable
-private fun RunHistoryCard(
-    record: RunRecord,
-    formattedTime: String,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-) {
-    val presentation = statusPresentation(record.status)
-    val hasDetails = record.logs.isNotEmpty() || !record.note.isNullOrBlank()
-
+private fun RunHistoryCard(record: RunRecord) {
+    var expanded by remember(record.id) { mutableStateOf(false) }
+    val statusColor = when (record.status) {
+        RunStatus.SUCCESS -> Accent
+        RunStatus.UNVERIFIED, RunStatus.RUNNING -> Warn
+        RunStatus.FAILED, RunStatus.INTERRUPTED -> Danger
+    }
+    val timeFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
     Card(
-        onClick = onToggleExpand,
         colors = CardDefaults.cardColors(containerColor = Surface2),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    presentation.icon,
-                    contentDescription = null,
-                    tint = presentation.color,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    stringResource(presentation.labelRes),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = presentation.color,
-                )
-                Spacer(Modifier.width(8.dp))
-                HistoryTag(
-                    text = stringResource(
-                        if (record.source == RunSource.AUTO) R.string.history_source_auto
-                        else R.string.history_source_manual
-                    ),
-                    color = TextSecondary,
-                )
-                if (record.safeMode) {
-                    Spacer(Modifier.width(6.dp))
-                    HistoryTag(
-                        text = stringResource(R.string.history_safe_mode),
-                        color = Warn,
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val triggerText = stringResource(
+                        if (record.trigger == RunTrigger.AUTO)
+                            R.string.history_trigger_auto
+                        else R.string.history_trigger_manual
+                    )
+                    Surface(
+                        color = if (record.trigger == RunTrigger.AUTO)
+                            Color(0xFF123527) else Color(0xFF232A34),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            triggerText,
+                            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            fontSize = 11.sp,
+                            color = if (record.trigger == RunTrigger.AUTO) Accent else TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(statusRes(record.status)),
+                        color = statusColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        timeFormat.format(Date(record.startedAt)),
+                        color = TextSecondary,
+                        fontSize = 11.sp,
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                if (hasDetails) {
-                    Icon(
-                        if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp),
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(
+                            R.string.history_exit_fmt,
+                            record.exitCode?.toString() ?: "—",
+                        ),
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        stringResource(
+                            if (record.safeMode) R.string.history_safe_on
+                            else R.string.history_safe_off
+                        ),
+                        color = if (record.safeMode) Warn else TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (expanded) stringResource(R.string.history_hide_logs)
+                        else stringResource(R.string.history_logs_fmt, record.logs.size),
+                        color = Accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
-
-            Spacer(Modifier.height(6.dp))
-
-            val metaParts = buildList {
-                add(formattedTime)
-                record.durationMs?.let { add(formatDuration(it)) }
-                record.exitCode?.let { add(stringResource(R.string.history_exit_fmt, it)) }
-            }
-            Text(
-                metaParts.joinToString(" · "),
-                fontSize = 11.sp,
-                color = TextSecondary,
-            )
-
-            if (!record.note.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    record.note,
-                    fontSize = 12.sp,
-                    color = if (record.status == RunStatus.FAILED || record.status == RunStatus.ERROR) {
-                        Danger
-                    } else {
-                        TextPrimary
-                    },
-                )
-            }
-
             if (expanded) {
                 Spacer(Modifier.height(10.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Term, RoundedCornerShape(10.dp))
-                        .padding(10.dp)
-                ) {
-                    if (record.logs.isEmpty()) {
-                        Text(
-                            stringResource(R.string.history_no_logs),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = TextSecondary,
-                        )
-                    } else {
-                        for (line in record.logs) {
-                            Text(
-                                line,
-                                fontSize = 10.sp,
-                                lineHeight = 14.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = logLineColor(line),
-                            )
+                if (record.logs.isEmpty()) {
+                    Text(
+                        stringResource(R.string.history_no_logs),
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    Surface(
+                        color = Term,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp),
+                    ) {
+                        Column(
+                            Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        ) {
+                            record.logs.forEach { line ->
+                                val color = when {
+                                    line.contains("ROOT OK") || line.contains("KSU_LOADED") ||
+                                        line.contains("성공") || line.contains("verified") -> Accent
+                                    line.contains("실패") || line.contains("error") ||
+                                        line.contains("[-]") -> Danger
+                                    line.contains("[!]") || line.contains("warn") -> Warn
+                                    else -> Color(0xFFB7C2CE)
+                                }
+                                Text(
+                                    line,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = color,
+                                )
+                            }
                         }
                     }
                 }
@@ -380,18 +248,10 @@ private fun RunHistoryCard(
     }
 }
 
-@Composable
-private fun HistoryTag(text: String, color: Color) {
-    Surface(
-        color = Surface1,
-        shape = RoundedCornerShape(50),
-    ) {
-        Text(
-            text,
-            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            color = color,
-        )
-    }
+private fun statusRes(status: RunStatus): Int = when (status) {
+    RunStatus.RUNNING -> R.string.history_status_running
+    RunStatus.SUCCESS -> R.string.history_status_success
+    RunStatus.UNVERIFIED -> R.string.history_status_unverified
+    RunStatus.FAILED -> R.string.history_status_failed
+    RunStatus.INTERRUPTED -> R.string.history_status_interrupted
 }

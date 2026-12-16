@@ -1,286 +1,192 @@
 package com.roottimer.app
 
 import android.content.Context
-import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicLong
 
-enum class RunSource {
-    MANUAL,
-    AUTO;
+enum class RunTrigger(val key: String) {
+    MANUAL("manual"),
+    AUTO("auto");
 
     companion object {
-        fun fromName(name: String?): RunSource =
-            entries.firstOrNull { it.name == name } ?: MANUAL
+        fun fromKey(key: String?): RunTrigger =
+            entries.firstOrNull { it.key == key } ?: MANUAL
     }
 }
 
-enum class RunStatus {
-    RUNNING,
-    SUCCESS,
-    UNVERIFIED,
-    FAILED,
-    ERROR,
-    INTERRUPTED;
+enum class RunStatus(val key: String) {
+    RUNNING("running"),
+    SUCCESS("success"),
+    UNVERIFIED("unverified"),
+    FAILED("failed"),
+    INTERRUPTED("interrupted");
 
     companion object {
-        fun fromName(name: String?): RunStatus =
-            entries.firstOrNull { it.name == name } ?: ERROR
+        fun fromKey(key: String?): RunStatus =
+            entries.firstOrNull { it.key == key } ?: FAILED
     }
 }
 
 data class RunRecord(
     val id: Long,
-    val startedAtMs: Long,
-    val finishedAtMs: Long? = null,
-    val durationMs: Long? = null,
-    val source: RunSource,
+    val trigger: RunTrigger,
     val status: RunStatus,
-    val exitCode: Int? = null,
-    val ksuLoaded: Boolean = false,
-    val safeMode: Boolean = false,
-    val note: String? = null,
-    val logs: List<String> = emptyList(),
+    val exitCode: Int?,
+    val ksuLoaded: Boolean,
+    val safeMode: Boolean,
+    val startedAt: Long,
+    val finishedAt: Long?,
+    val logs: List<String>,
+    val error: String? = null,
 )
 
-/**
- * Thread-safe persistent store for exploit run history.
- *
- * Stored separately from Prefs.NAME (roottimer_prefs.xml) because the native
- * exploit payload parses roottimer_prefs.xml directly.
- */
-object RunHistoryStore {
-    private const val FILE_NAME = "run_history.json"
-    private const val MAX_ENTRIES = 50
-    private const val MAX_LOG_LINES = 60
-    private const val HEAD_LOG_LINES = 15
+object RunHistory {
+    private const val PREFS = "roottimer_run_history"
+    private const val KEY = "runs"
+    private const val MAX_RUNS = 25
+    private const val MAX_LOGS = 1500
 
     private val lock = Any()
-    private val lastId = AtomicLong(0L)
-    private val activeStarts = mutableMapOf<Long, Long>()
-    private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
-    fun addListener(listener: () -> Unit) {
-        listeners.add(listener)
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun load(context: Context): List<RunRecord> = synchronized(lock) {
+        loadLocked(context)
     }
 
-    fun removeListener(listener: () -> Unit) {
-        listeners.remove(listener)
-    }
-
-    private fun notifyListeners() {
-        for (listener in listeners) {
-            runCatching { listener() }
-        }
-    }
-
-    private fun nextRunId(nowMs: Long): Long {
-        while (true) {
-            val prev = lastId.get()
-            val candidate = maxOf(nowMs, prev + 1L)
-            if (lastId.compareAndSet(prev, candidate)) return candidate
-        }
-    }
-
-    fun startRun(context: Context, source: RunSource, safeMode: Boolean): Long {
-        val now = System.currentTimeMillis()
-        val id = nextRunId(now)
-        synchronized(lock) {
-            activeStarts[id] = SystemClock.elapsedRealtime()
-            val current = loadNormalizedLocked(context)
-            val entry = RunRecord(
-                id = id,
-                startedAtMs = now,
-                source = source,
-                status = RunStatus.RUNNING,
-                safeMode = safeMode,
-            )
-            val updated = (listOf(entry) + current).take(MAX_ENTRIES)
-            saveLocked(context, updated)
-        }
-        notifyListeners()
-        return id
+    fun startRun(
+        context: Context,
+        trigger: RunTrigger,
+        safeMode: Boolean,
+        startedAt: Long,
+        initialLogs: List<String> = emptyList(),
+    ): Long = synchronized(lock) {
+        val records = loadLocked(context)
+        val id = maxOf(
+            System.currentTimeMillis(),
+            (records.maxOfOrNull { it.id } ?: 0L) + 1,
+        )
+        val record = RunRecord(
+            id = id,
+            trigger = trigger,
+            status = RunStatus.RUNNING,
+            exitCode = null,
+            ksuLoaded = false,
+            safeMode = safeMode,
+            startedAt = startedAt,
+            finishedAt = null,
+            logs = initialLogs.takeLast(MAX_LOGS),
+        )
+        saveLocked(context, records + record)
+        id
     }
 
     fun finishRun(
         context: Context,
-        runId: Long,
+        id: Long,
         status: RunStatus,
         exitCode: Int?,
         ksuLoaded: Boolean,
-        note: String? = null,
-        logs: List<String> = emptyList(),
-    ) {
-        val finishedAt = System.currentTimeMillis()
-        synchronized(lock) {
-            val startElapsed = activeStarts.remove(runId)
-            val durationMs = startElapsed?.let { maxOf(0L, SystemClock.elapsedRealtime() - it) }
-            val current = loadNormalizedLocked(context).toMutableList()
-            val idx = current.indexOfFirst { it.id == runId }
-            if (idx >= 0) {
-                val existing = current[idx]
-                current[idx] = existing.copy(
-                    finishedAtMs = finishedAt,
-                    durationMs = durationMs ?: maxOf(0L, finishedAt - existing.startedAtMs),
-                    status = status,
-                    exitCode = exitCode,
-                    ksuLoaded = ksuLoaded,
-                    note = note?.takeIf { it.isNotBlank() },
-                    logs = compactLogs(logs),
-                )
-                saveLocked(context, current)
-            }
-        }
-        notifyListeners()
+        logs: List<String>,
+        error: String?,
+        finishedAt: Long,
+    ): RunRecord? = synchronized(lock) {
+        val records = loadLocked(context)
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val updated = records[index].copy(
+            status = status,
+            exitCode = exitCode,
+            ksuLoaded = ksuLoaded,
+            finishedAt = finishedAt,
+            logs = logs.takeLast(MAX_LOGS),
+            error = error,
+        )
+        val next = records.toMutableList().also { it[index] = updated }
+        saveLocked(context, next)
+        updated
     }
 
-    fun recordCompleted(
-        context: Context,
-        source: RunSource,
-        status: RunStatus,
-        safeMode: Boolean,
-        exitCode: Int? = null,
-        ksuLoaded: Boolean = false,
-        note: String? = null,
-        logs: List<String> = emptyList(),
-    ) {
+    fun markStaleInterrupted(context: Context) = synchronized(lock) {
+        val records = loadLocked(context)
         val now = System.currentTimeMillis()
-        val id = nextRunId(now)
-        synchronized(lock) {
-            val current = loadNormalizedLocked(context)
-            val entry = RunRecord(
-                id = id,
-                startedAtMs = now,
-                finishedAtMs = now,
-                durationMs = 0L,
-                source = source,
-                status = status,
-                exitCode = exitCode,
-                ksuLoaded = ksuLoaded,
-                safeMode = safeMode,
-                note = note?.takeIf { it.isNotBlank() },
-                logs = compactLogs(logs),
-            )
-            val updated = (listOf(entry) + current).take(MAX_ENTRIES)
-            saveLocked(context, updated)
-        }
-        notifyListeners()
-    }
-
-    fun load(context: Context): List<RunRecord> = synchronized(lock) {
-        loadNormalizedLocked(context)
-    }
-
-    fun clear(context: Context) {
-        synchronized(lock) {
-            val remaining = loadNormalizedLocked(context).filter { it.id in activeStarts }
-            saveLocked(context, remaining)
-        }
-        notifyListeners()
-    }
-
-    private fun compactLogs(logs: List<String>): List<String> {
-        if (logs.size <= MAX_LOG_LINES) return logs.toList()
-        val tailCount = MAX_LOG_LINES - HEAD_LOG_LINES
-        val omitted = logs.size - MAX_LOG_LINES
-        return buildList(MAX_LOG_LINES + 1) {
-            addAll(logs.take(HEAD_LOG_LINES))
-            add("... ($omitted lines omitted) ...")
-            addAll(logs.takeLast(tailCount))
-        }
-    }
-
-    private fun historyFile(context: Context): File =
-        File(context.applicationContext.filesDir, FILE_NAME)
-
-    private fun loadNormalizedLocked(context: Context): List<RunRecord> {
-        val file = historyFile(context)
-        if (!file.isFile) return emptyList()
-        val parsed = runCatching {
-            val arr = JSONArray(file.readText())
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    add(fromJson(obj))
-                }
-            }
-        }.getOrElse { emptyList() }
-
         var changed = false
-        val normalized = parsed.map { record ->
-            if (record.status == RunStatus.RUNNING && record.id !in activeStarts) {
-                changed = true
-                record.copy(status = RunStatus.INTERRUPTED)
-            } else {
+        val next = records.map { record ->
+            if (record.status != RunStatus.RUNNING) {
                 record
+            } else {
+                changed = true
+                record.copy(
+                    status = RunStatus.INTERRUPTED,
+                    finishedAt = now,
+                    error = record.error ?: "app process ended before the run finished",
+                )
             }
         }
-        if (changed) {
-            saveLocked(context, normalized)
-        }
-        return normalized
+        if (changed) saveLocked(context, next)
     }
 
-    private fun saveLocked(context: Context, entries: List<RunRecord>) {
-        val arr = JSONArray()
-        for (entry in entries) {
-            arr.put(toJson(entry))
-        }
-        val file = historyFile(context)
-        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-        runCatching {
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(file)) {
-                file.writeText(arr.toString())
-                tmp.delete()
+    fun clear(context: Context) = synchronized(lock) {
+        prefs(context).edit().remove(KEY).apply()
+    }
+
+    private fun loadLocked(context: Context): List<RunRecord> {
+        val raw = prefs(context).getString(KEY, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val records = ArrayList<RunRecord>(array.length())
+            for (i in 0 until array.length()) {
+                records.add(parse(array.getJSONObject(i)))
             }
+            records.sortedByDescending { it.startedAt }
+        } catch (_: Exception) {
+            emptyList()
         }
+    }
+
+    private fun saveLocked(context: Context, records: List<RunRecord>) {
+        val array = JSONArray()
+        records.sortedByDescending { it.startedAt }
+            .take(MAX_RUNS)
+            .forEach { array.put(toJson(it)) }
+        prefs(context).edit().putString(KEY, array.toString()).apply()
     }
 
     private fun toJson(record: RunRecord): JSONObject = JSONObject().apply {
         put("id", record.id)
-        put("startedAtMs", record.startedAtMs)
-        record.finishedAtMs?.let { put("finishedAtMs", it) }
-        record.durationMs?.let { put("durationMs", it) }
-        put("source", record.source.name)
-        put("status", record.status.name)
-        record.exitCode?.let { put("exitCode", it) }
+        put("trigger", record.trigger.key)
+        put("status", record.status.key)
+        put("exitCode", record.exitCode ?: JSONObject.NULL)
         put("ksuLoaded", record.ksuLoaded)
         put("safeMode", record.safeMode)
-        record.note?.let { put("note", it) }
-        if (record.logs.isNotEmpty()) {
-            val arr = JSONArray()
-            for (line in record.logs) arr.put(line)
-            put("logs", arr)
-        }
+        put("startedAt", record.startedAt)
+        put("finishedAt", record.finishedAt ?: JSONObject.NULL)
+        put("logs", JSONArray().apply {
+            record.logs.takeLast(MAX_LOGS).forEach { put(it) }
+        })
+        put("error", record.error ?: JSONObject.NULL)
     }
 
-    private fun fromJson(obj: JSONObject): RunRecord {
-        val logsArr = obj.optJSONArray("logs")
-        val logs = if (logsArr != null) {
-            buildList(logsArr.length()) {
-                for (i in 0 until logsArr.length()) {
-                    if (!logsArr.isNull(i)) add(logsArr.optString(i))
-                }
-            }
-        } else {
-            emptyList()
+    private fun parse(json: JSONObject): RunRecord {
+        val logs = ArrayList<String>()
+        json.optJSONArray("logs")?.let { array ->
+            for (i in 0 until array.length()) logs.add(array.optString(i))
         }
         return RunRecord(
-            id = obj.optLong("id"),
-            startedAtMs = obj.optLong("startedAtMs"),
-            finishedAtMs = if (obj.has("finishedAtMs") && !obj.isNull("finishedAtMs")) obj.optLong("finishedAtMs") else null,
-            durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) obj.optLong("durationMs") else null,
-            source = RunSource.fromName(if (obj.has("source") && !obj.isNull("source")) obj.optString("source") else null),
-            status = RunStatus.fromName(if (obj.has("status") && !obj.isNull("status")) obj.optString("status") else null),
-            exitCode = if (obj.has("exitCode") && !obj.isNull("exitCode")) obj.optInt("exitCode") else null,
-            ksuLoaded = obj.optBoolean("ksuLoaded", false),
-            safeMode = obj.optBoolean("safeMode", false),
-            note = if (obj.has("note") && !obj.isNull("note")) obj.optString("note") else null,
+            id = json.optLong("id"),
+            trigger = RunTrigger.fromKey(json.optString("trigger")),
+            status = RunStatus.fromKey(json.optString("status")),
+            exitCode = if (json.has("exitCode") && !json.isNull("exitCode"))
+                json.optInt("exitCode") else null,
+            ksuLoaded = json.optBoolean("ksuLoaded"),
+            safeMode = json.optBoolean("safeMode"),
+            startedAt = json.optLong("startedAt"),
+            finishedAt = if (json.has("finishedAt") && !json.isNull("finishedAt"))
+                json.optLong("finishedAt") else null,
             logs = logs,
+            error = if (json.has("error") && !json.isNull("error"))
+                json.optString("error") else null,
         )
     }
 }

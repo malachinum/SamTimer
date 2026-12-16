@@ -90,28 +90,24 @@
     <string name="notif_fail_exit_fmt">Auto-root failed (exit=%1$d)</string>
     <string name="notif_disabled_hint">Auto-root has been disabled — retry manually in the app</string>
 
-    <!-- Keep awake -->
-    <string name="keep_awake_hint">Keeping screen awake while rooting</string>
-
-    <!-- Run history -->
-    <string name="history_button">History</string>
-    <string name="history_title">Run History</string>
-    <string name="history_summary_fmt">%1$d runs · %2$d succeeded</string>
+    <!-- History -->
+    <string name="history_title">Run history</string>
+    <string name="history_empty">No runs recorded yet</string>
     <string name="history_clear">Clear</string>
-    <string name="history_clear_title">Clear run history</string>
-    <string name="history_clear_msg">Delete all saved run history entries?</string>
-    <string name="history_clear_confirm">Clear</string>
-    <string name="history_empty">No run history yet</string>
-    <string name="history_empty_desc">Manual and auto-root runs will be recorded here.</string>
+    <string name="history_trigger_manual">Manual</string>
+    <string name="history_trigger_auto">Auto-root</string>
     <string name="history_status_running">Running</string>
-    <string name="history_status_success">Succeeded</string>
+    <string name="history_status_success">Success</string>
     <string name="history_status_unverified">Unverified</string>
     <string name="history_status_failed">Failed</string>
-    <string name="history_status_error">Error</string>
     <string name="history_status_interrupted">Interrupted</string>
-    <string name="history_source_manual">Manual</string>
-    <string name="history_source_auto">Auto</string>
-    <string name="history_safe_mode">Safe boot</string>
-    <string name="history_exit_fmt">exit=%1$d</string>
-    <string name="history_no_logs">No log output captured</string>
+    <string name="history_exit_fmt">Exit: %1$s</string>
+    <string name="history_safe_on">Safe mode: on</string>
+    <string name="history_safe_off">Safe mode: off</string>
+    <string name="history_logs_fmt">Logs (%1$d)</string>
+    <string name="history_hide_logs">Hide logs</string>
+    <string name="history_no_logs">No logs</string>
+    <string name="status_run_interrupted">Run interrupted</string>
+    <string name="status_service_disconnected">Shizuku service disconnected</string>
+    <string name="log_run_interrupted">Run interrupted — service connection lost</string>
 </resources>
