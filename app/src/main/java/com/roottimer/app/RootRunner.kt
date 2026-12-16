@@ -39,6 +39,7 @@ object RootRunner {
         val error: String?,
         val startedAt: Long,
         val finishedAt: Long,
+        val rootedAt: Long? = null,
     )
 
     private class Session(
@@ -51,6 +52,7 @@ object RootRunner {
         val onFinished: ((RunResult) -> Unit)?,
     ) {
         var launched = false
+        var rootedAt: Long? = null
     }
 
     private class FinishedRun(
@@ -335,13 +337,22 @@ object RootRunner {
     private fun appendLog(token: Long, line: String) {
         val currentListener: Listener?
         val localLog: ((String) -> Unit)?
+        var rooted: Pair<Long, Long>? = null
+        val ctx: Context?
         synchronized(lock) {
             val current = session
             if (current == null || current.token != token) return
             if (logs.size < MAX_LOGS) logs.add(line)
+            if (current.rootedAt == null && line.contains("KSU_LOADED")) {
+                val now = System.currentTimeMillis()
+                current.rootedAt = now
+                rooted = current.id to now
+            }
             currentListener = listener
             localLog = current.onLog
+            ctx = appContext
         }
+        rooted?.let { (id, at) -> ctx?.let { RunHistory.markRooted(it, id, at) } }
         if (currentListener != null) dispatch { currentListener.onLog(line) }
         if (localLog != null) dispatch { runCatching { localLog(line) } }
     }
@@ -384,6 +395,7 @@ object RootRunner {
         val finished = finishedState.session
         val logCopy = finishedState.logs
         val currentListener = finishedState.listener
+        val rootedAt = finished.rootedAt ?: if (ksuLoaded) finishedAt else null
         RunHistory.finishRun(
             context = ctx,
             id = finished.id,
@@ -392,6 +404,7 @@ object RootRunner {
             ksuLoaded = ksuLoaded,
             logs = logCopy,
             error = error,
+            rootedAt = rootedAt,
             finishedAt = finishedAt,
         )
         val result = RunResult(
@@ -405,6 +418,7 @@ object RootRunner {
             error = error,
             startedAt = finished.startedAt,
             finishedAt = finishedAt,
+            rootedAt = rootedAt,
         )
         if (currentListener != null) dispatch { currentListener.onRunFinished(result) }
         finished.onFinished?.let { callback -> dispatch { runCatching { callback(result) } } }

@@ -36,6 +36,7 @@ data class RunRecord(
     val safeMode: Boolean,
     val startedAt: Long,
     val finishedAt: Long?,
+    val rootedAt: Long? = null,
     val logs: List<String>,
     val error: String? = null,
 )
@@ -90,6 +91,7 @@ object RunHistory {
         ksuLoaded: Boolean,
         logs: List<String>,
         error: String?,
+        rootedAt: Long?,
         finishedAt: Long,
     ): RunRecord? = synchronized(lock) {
         val records = loadLocked(context)
@@ -100,12 +102,23 @@ object RunHistory {
             exitCode = exitCode,
             ksuLoaded = ksuLoaded,
             finishedAt = finishedAt,
+            rootedAt = rootedAt,
             logs = logs.takeLast(MAX_LOGS),
             error = error,
         )
         val next = records.toMutableList().also { it[index] = updated }
         saveLocked(context, next)
         updated
+    }
+
+    fun markRooted(context: Context, id: Long, rootedAt: Long) = synchronized(lock) {
+        val records = loadLocked(context)
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0 || records[index].rootedAt != null) return
+        val next = records.toMutableList().also {
+            it[index] = it[index].copy(rootedAt = rootedAt)
+        }
+        saveLocked(context, next)
     }
 
     fun markStaleInterrupted(context: Context) = synchronized(lock) {
@@ -162,6 +175,7 @@ object RunHistory {
         put("safeMode", record.safeMode)
         put("startedAt", record.startedAt)
         put("finishedAt", record.finishedAt ?: JSONObject.NULL)
+        put("rootedAt", record.rootedAt ?: JSONObject.NULL)
         put("logs", JSONArray().apply {
             record.logs.takeLast(MAX_LOGS).forEach { put(it) }
         })
@@ -184,6 +198,8 @@ object RunHistory {
             startedAt = json.optLong("startedAt"),
             finishedAt = if (json.has("finishedAt") && !json.isNull("finishedAt"))
                 json.optLong("finishedAt") else null,
+            rootedAt = if (json.has("rootedAt") && !json.isNull("rootedAt"))
+                json.optLong("rootedAt") else null,
             logs = logs,
             error = if (json.has("error") && !json.isNull("error"))
                 json.optString("error") else null,

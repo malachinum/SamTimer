@@ -101,6 +101,7 @@
     <string name="history_status_unverified">미확인</string>
     <string name="history_status_failed">실패</string>
     <string name="history_status_interrupted">중단됨</string>
+    <string name="history_root_time_fmt">루팅 소요: %1$s</string>
     <string name="history_exit_fmt">종료 코드: %1$s</string>
     <string name="history_safe_on">안전 모드: 켬</string>
     <string name="history_safe_off">안전 모드: 끔</string>

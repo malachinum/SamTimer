@@ -201,6 +201,17 @@ private fun RunHistoryCard(record: RunRecord) {
                         fontWeight = FontWeight.Medium,
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                val rootedAt = record.rootedAt
+                    ?: record.finishedAt?.takeIf { record.ksuLoaded }
+                Text(
+                    stringResource(
+                        R.string.history_root_time_fmt,
+                        rootedAt?.let { formatDuration(it - record.startedAt) } ?: "—",
+                    ),
+                    color = if (rootedAt != null) Accent else TextSecondary,
+                    fontSize = 12.sp,
+                )
             }
             if (expanded) {
                 Spacer(Modifier.height(10.dp))
@@ -246,6 +257,13 @@ private fun RunHistoryCard(record: RunRecord) {
             }
         }
     }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return if (minutes > 0) "${minutes}m ${seconds}s" else "${seconds}s"
 }
 
 private fun statusRes(status: RunStatus): Int = when (status) {

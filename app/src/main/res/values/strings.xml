@@ -101,6 +101,7 @@
     <string name="history_status_unverified">Unverified</string>
     <string name="history_status_failed">Failed</string>
     <string name="history_status_interrupted">Interrupted</string>
+    <string name="history_root_time_fmt">Root time: %1$s</string>
     <string name="history_exit_fmt">Exit: %1$s</string>
     <string name="history_safe_on">Safe mode: on</string>
     <string name="history_safe_off">Safe mode: off</string>
